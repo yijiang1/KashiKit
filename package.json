@@ -14,6 +14,7 @@
     "@libsql/client": "^0.17.2",
     "jose": "^6.2.10",
     "next": "^16.2.1",
+    "pinyin-pro": "^3.29.5",
     "pitchy": "^4.1.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
