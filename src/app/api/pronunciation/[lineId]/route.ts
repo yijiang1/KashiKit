@@ -6,6 +6,8 @@ import { withRateLimitRetry } from "@/lib/ai/pipeline";
 import { logApiUsage } from "@/lib/ai/usage-tracker";
 import { getLanguageConfig, isLanguageId } from "@/lib/languages";
 import { requireUser } from "@/lib/auth";
+import { sanitizeToneResult } from "@/lib/tones/stored";
+import type { ToneResult } from "@/lib/tones/types";
 import type { PitchAttempt, PitchAttemptFeedback } from "@/types";
 
 export const maxDuration = 60;
@@ -49,7 +51,11 @@ type AttemptRow = {
   created_at: string;
   score: number | null;
   feedback: string;
+  tone_score: number | null;
+  tone_detail: string | null;
 };
+
+const ATTEMPT_COLUMNS = "id, created_at, score, feedback, tone_score, tone_detail";
 
 type RawFeedback = {
   overallScore: number;
@@ -65,7 +71,15 @@ function toAttempt(row: AttemptRow): PitchAttempt {
   } catch {
     feedback = { summary: "", tips: [], wordNotes: [] };
   }
-  return { id: row.id, created_at: row.created_at, score: row.score, feedback };
+  let tone: ToneResult | null = null;
+  if (row.tone_detail) {
+    try {
+      tone = sanitizeToneResult(JSON.parse(row.tone_detail));
+    } catch {
+      tone = null;
+    }
+  }
+  return { id: row.id, created_at: row.created_at, score: row.score, feedback, toneScore: row.tone_score, tone };
 }
 
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ lineId: string }> }) {
@@ -74,10 +88,11 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ lin
   const gate = await requireUser();
   if (gate instanceof NextResponse) return gate;
 
+  // Each learner sees only their own attempts.
   const { lineId } = await params;
   const rows = await query<AttemptRow>(
-    "SELECT id, created_at, score, feedback FROM pitch_attempts WHERE lyric_line_id = ? ORDER BY created_at DESC LIMIT 20",
-    [lineId]
+    `SELECT ${ATTEMPT_COLUMNS} FROM pitch_attempts WHERE lyric_line_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT 20`,
+    [lineId, gate.uid]
   );
   return NextResponse.json({ attempts: rows.map(toAttempt) });
 }
@@ -89,7 +104,11 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ lin
   if (gate instanceof NextResponse) return gate;
 
   const { lineId } = await params;
-  const { audioBase64 } = await req.json();
+  const body = await req.json().catch(() => ({}));
+  const audioBase64: unknown = body?.audioBase64;
+  // Mandarin only: the tone result graded in the browser (free, no AI). Saved
+  // with the attempt so the learner has a score to beat next time.
+  const tone = sanitizeToneResult(body?.tone);
 
   if (typeof audioBase64 !== "string" || !audioBase64) {
     return NextResponse.json({ error: "Missing audioBase64" }, { status: 400 });
@@ -128,6 +147,7 @@ English meaning: ${line.english_text}
 The attached audio is a learner speaking or singing this line a cappella (the backing track was paused while recording). Assess ONLY pronunciation and tone/pitch-accent correctness — do not evaluate singing melody, rhythm, or musicality.`;
 
   let parsed: RawFeedback;
+  let aiError: string | undefined;
   try {
     const result = await withRateLimitRetry(() =>
       model.generateContent({
@@ -169,7 +189,13 @@ The attached audio is a learner speaking or singing this line a cappella (the ba
     parsed = JSON.parse(result.response.text());
   } catch (err) {
     console.error("Pronunciation analysis failed:", err);
-    return NextResponse.json({ error: "Analysis failed — please try again." }, { status: 502 });
+    // Without a tone result there's nothing worth saving. With one, keep the
+    // attempt (the tone score is still real) and just note the AI part failed.
+    if (!tone) {
+      return NextResponse.json({ error: "Analysis failed — please try again." }, { status: 502 });
+    }
+    parsed = { overallScore: NaN, summary: "", tips: [], wordNotes: [] };
+    aiError = "AI feedback isn't available right now. Your tone result was still saved.";
   }
 
   const score = Number.isInteger(parsed.overallScore) ? Math.max(0, Math.min(100, parsed.overallScore)) : null;
@@ -177,19 +203,15 @@ The attached audio is a learner speaking or singing this line a cappella (the ba
     summary: parsed.summary ?? "",
     tips: Array.isArray(parsed.tips) ? parsed.tips : [],
     wordNotes: Array.isArray(parsed.wordNotes) ? parsed.wordNotes : [],
+    ...(aiError ? { aiError } : {}),
   };
 
   const id = uuid();
-  await run("INSERT INTO pitch_attempts (id, lyric_line_id, score, feedback) VALUES (?, ?, ?, ?)", [
-    id,
-    lineId,
-    score,
-    JSON.stringify(feedback),
-  ]);
-  const saved = await queryOne<AttemptRow>(
-    "SELECT id, created_at, score, feedback FROM pitch_attempts WHERE id = ?",
-    [id]
+  await run(
+    "INSERT INTO pitch_attempts (id, lyric_line_id, user_id, score, feedback, tone_score, tone_detail) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    [id, lineId, gate.uid, score, JSON.stringify(feedback), tone?.score ?? null, tone ? JSON.stringify(tone) : null]
   );
+  const saved = await queryOne<AttemptRow>(`SELECT ${ATTEMPT_COLUMNS} FROM pitch_attempts WHERE id = ?`, [id]);
 
   return NextResponse.json(toAttempt(saved!));
 }

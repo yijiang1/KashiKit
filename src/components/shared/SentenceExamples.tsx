@@ -19,12 +19,12 @@ export function formatTime(s: number): string {
 }
 
 /** Speak `text` using the browser's TTS voice for `ttsLang` (e.g. "ja-JP", "zh-CN"). */
-export function speak(text: string, ttsLang: string = "ja-JP") {
+export function speak(text: string, ttsLang: string = "ja-JP", rate: number = 0.9) {
   if (!window.speechSynthesis) return;
   window.speechSynthesis.cancel();
   const utt = new SpeechSynthesisUtterance(text);
   utt.lang = ttsLang;
-  utt.rate = 0.9;
+  utt.rate = rate;
   window.speechSynthesis.speak(utt);
 }
 
