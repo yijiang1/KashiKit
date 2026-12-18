@@ -198,6 +198,26 @@ async function ensureInit(): Promise<void> {
     }
     await db.execute("CREATE INDEX IF NOT EXISTS idx_songs_user ON songs(user_id)");
 
+    // Pronunciation attempts belong to the learner who recorded them. Rows from
+    // before this column existed get NULL and are no longer shown to anyone,
+    // since there's no way to tell whose they were.
+    const attemptCols = await db.execute("PRAGMA table_info(pitch_attempts)");
+    const attemptColNames = attemptCols.rows.map((r) => r.name as string);
+    if (!attemptColNames.includes("user_id")) {
+      await db.execute("ALTER TABLE pitch_attempts ADD COLUMN user_id TEXT DEFAULT NULL");
+    }
+    // Free, on-device Mandarin tone grading (src/lib/tones): overall score plus
+    // a compact per-syllable result as JSON. NULL for Japanese attempts.
+    if (!attemptColNames.includes("tone_score")) {
+      await db.execute("ALTER TABLE pitch_attempts ADD COLUMN tone_score INTEGER DEFAULT NULL");
+    }
+    if (!attemptColNames.includes("tone_detail")) {
+      await db.execute("ALTER TABLE pitch_attempts ADD COLUMN tone_detail TEXT DEFAULT NULL");
+    }
+    await db.execute(
+      "CREATE INDEX IF NOT EXISTS idx_pitch_attempts_user_line ON pitch_attempts(user_id, lyric_line_id, created_at)"
+    );
+
     const vocabCols = await db.execute("PRAGMA table_info(vocabulary)");
     const vocabColNames = vocabCols.rows.map((r) => r.name as string);
     if (!vocabColNames.includes("jlpt_level") && !vocabColNames.includes("level")) {

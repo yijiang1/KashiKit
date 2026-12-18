@@ -1,3 +1,5 @@
+import type { ToneResult } from "@/lib/tones/types";
+
 import type { LanguageId } from "@/lib/languages";
 
 export type Song = {
@@ -47,13 +49,19 @@ export type PitchAttemptFeedback = {
   summary: string;
   tips: string[];
   wordNotes: Array<{ word: string; note: string }>;
+  /** Set when the AI feedback couldn't be produced but the attempt was still saved (e.g. with a tone result). */
+  aiError?: string;
 };
 
 export type PitchAttempt = {
   id: string;
   created_at: string;
+  /** Gemini's overall pronunciation score. */
   score: number | null;
   feedback: PitchAttemptFeedback;
+  /** Free pitch-based Mandarin tone score (src/lib/tones); null for Japanese. */
+  toneScore: number | null;
+  tone: ToneResult | null;
 };
 
 export type LyricLine = {
